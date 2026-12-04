@@ -1,0 +1,22 @@
+# Builds Audition4.vpk on GitHub's servers - no VitaSDK install needed on your PC.
+# Push this project to a GitHub repo of yours; the .vpk appears under Actions -> latest run -> Artifacts.
+name: build-vita
+on: [push, workflow_dispatch]
+jobs:
+  vpk:
+    runs-on: ubuntu-latest
+    container: vitasdk/vitasdk:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Libraries (vitaGL, SDL2)
+        run: |
+          apk add --no-cache cmake make bash || true
+          for p in vitaGL vitaShaRK math-neon sdl2; do vdpm $p || echo "vdpm: $p already installed or named differently"; done
+      - name: Build
+        run: |
+          cd vita && mkdir -p build && cd build
+          cmake .. && make -j2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Audition4
+          path: vita/build/Audition4.vpk
