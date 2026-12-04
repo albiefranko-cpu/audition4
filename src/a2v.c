@@ -998,11 +998,11 @@ static int slot_of(const char *file)
     if (strstr(file, "_har_")) return 0; if (strstr(file, "_jak_")) return 1;
     if (strstr(file, "_pat_")) return 2; if (strstr(file, "_shs_")) return 3; return -1;
 }
-#ifdef A2_LOWSPEC
 /* Vertex-cluster decimation: snap vertices to a coarse grid and merge each cell to one vertex, then
    rebuild triangles and drop the ones that collapse. Cuts the per-frame CPU skinning cost a lot for
-   low-end hardware (600MHz ARMv6), at the cost of a blockier model. */
-static int g_ls_vbefore, g_ls_vafter;
+   low-end hardware, at the cost of a blockier model. Compiled on all builds; CALLED only when the
+   build is A2_LOWSPEC or the 'lowpoly' setting is on (opt-in on Vita to reduce dance lag). */
+static int g_ls_vbefore, g_ls_vafter, g_lowpoly;   /* g_lowpoly: 0 off (full detail), 1..3 = stronger */
 static void decimate_part(Part *pt)
 {
     if (pt->nv < 96) { g_ls_vbefore += pt->nv; g_ls_vafter += pt->nv; return; }
@@ -1011,7 +1011,14 @@ static void decimate_part(Part *pt)
     for (int i = 0; i < pt->nv; i++) { float *q = pt->base + i * 8; for (int k = 0; k < 3; k++) { if (q[k] < mn[k]) mn[k] = q[k]; if (q[k] > mx[k]) mx[k] = q[k]; } }
     float dim = mx[0] - mn[0]; if (mx[1] - mn[1] > dim) dim = mx[1] - mn[1]; if (mx[2] - mn[2] > dim) dim = mx[2] - mn[2];
     if (dim <= 1e-6f) { g_ls_vafter += pt->nv; return; }
-    int K = 20; float cell = dim / K;                          /* ~K cells across the largest axis */
+    /* higher K = finer grid = more detail kept. LOWSPEC (3DS/old Android) is aggressive; the Vita
+       'lowpoly' levels are gentler so the model stays smooth while skinning gets cheaper. */
+#ifdef A2_LOWSPEC
+    int K = 20;
+#else
+    int K = g_lowpoly >= 3 ? 24 : g_lowpoly == 2 ? 30 : 38;    /* 1 light, 2 medium, 3 strong */
+#endif
+    float cell = dim / K;                          /* ~K cells across the largest axis */
     int gx = (int)((mx[0] - mn[0]) / cell) + 2, gy = (int)((mx[1] - mn[1]) / cell) + 2, gz = (int)((mx[2] - mn[2]) / cell) + 2;
     long cells = (long)gx * gy * gz; if (cells > 400000) { g_ls_vafter += pt->nv; return; }
     int *grid = malloc(cells * sizeof(int)); for (long i = 0; i < cells; i++) grid[i] = -1;
@@ -1035,7 +1042,6 @@ static void decimate_part(Part *pt)
     free(grid); free(remap);
     g_ls_vafter += pt->nv;
 }
-#endif
 
 static int load_mesh_file(const char *ln, int slot, const char *label, int bounds)
 {
@@ -1088,7 +1094,9 @@ static int load_mesh_file(const char *ln, int slot, const char *label, int bound
                 float c = pt->base[i * 8 + k];
                 if (c < g_av_min[k]) g_av_min[k] = c; if (c > g_av_max[k]) g_av_max[k] = c; }
 #ifdef A2_LOWSPEC
-            decimate_part(pt);                              /* shrink the mesh for low-end CPUs (local nv/ni no longer used below) */
+            decimate_part(pt);                              /* low-spec builds always decimate */
+#else
+            if (g_lowpoly) decimate_part(pt);               /* Vita: opt-in via the 'lowpoly' setting */
 #endif
             char tf[300]; snprintf(tf, sizeof tf, "%s%s.dds", g_avdir, tname);
             pt->tex = load_dds(path(tf), &pt->alpha);
@@ -2807,6 +2815,8 @@ static void save_settings(void)
     FILE *f = fopen(path("settings.txt"), "w"); if (!f) return;
     fprintf(f, "# A2O settings - edit with any text editor, no rebuild needed.\n");
     fprintf(f, "# cel: 1 = toon shading on, 0 = off.   outline: 1 = outline on, 0 = off.\n");
+    fprintf(f, "# lowpoly: 0 full detail, 1 light / 2 medium / 3 strong (reduces avatar polys to cut dance lag).\n");
+    fprintf(f, "lowpoly %d\n", g_lowpoly);
     fprintf(f, "offset %d\navatar %d\ncrew %d\nstage %d\naccent %d\nstyle %d\nres %d\ncel %d\noutline %d\n", g_offset_ms, g_av_mode, g_crew, g_stage, g_accent, g_style, g_res < 0 ? (G4 ? 0 : 1) : g_res, g_cel, g_outline);
     for (int sl = 0; sl < 4; sl++) if (g_wear[sl] >= 0) fprintf(f, "wear%d %s\n", sl, g_groups[g_wear[sl]].file);
     fclose(f);
@@ -2822,11 +2832,12 @@ static void load_settings(void)
         else if (sscanf(ln, "avatar %d", &v) == 1 && v >= 0 && v <= 2) g_av_mode = v;
         else if (sscanf(ln, "crew %d", &v) == 1) g_crew = v != 0;
         else if (sscanf(ln, "stage %d", &v) == 1 && v >= 0 && v < 64) g_stage = v;
-        else if (sscanf(ln, "style %d", &v) == 1) g_style = G4 ? 0 : v != 0;
+        else if (sscanf(ln, "style %d", &v) == 1) g_style = 0;   /* style selection removed: single avatar */
         else if (sscanf(ln, "accent %d", &v) == 1 && v >= 0 && v < 5) g_accent = v;
         else if (sscanf(ln, "res %d", &v) == 1 && v >= 0 && v < 6) g_res = v;
         else if (sscanf(ln, "cel %d", &v) == 1) g_cel = v != 0;
         else if (sscanf(ln, "outline %d", &v) == 1) g_outline = v != 0;
+        else if (sscanf(ln, "lowpoly %d", &v) == 1 && v >= 0 && v <= 3) g_lowpoly = v;
         else if (sscanf(ln, "wear%d %63s", &v, f) == 2 && v >= 0 && v < 4)
             for (int g = 0; g < g_ngroups; g++) if (g_groups[g].slot == v && !strcmp(g_groups[g].file, f)) wear(v, g);
     }
@@ -2985,12 +2996,6 @@ static void draw_title(double t)
         float pw = 300, px = W / 2 - pw / 2, py = 388;
         a4_shard(px - 8, py + 16, 14, (float)t, A4_WHT);
         text(G4 ? "PRESS  SPACE  TO START" : "PRESS   X   TO START", W / 2 + 6, py + 22, 22, A4_WHT, 1);
-    }
-    if (!G4) {
-        int cool = g_style;
-        float bx = W / 2 - 160, by = 436;
-        a4_plate(bx, by, 320, 36, 16, with_a(cool ? rgba(40, 70, 150, 255) : A4_RED2, 0.92f));
-        text(cool ? "STYLE   COOL        [ SELECT ]" : "STYLE   POWERFUL    [ SELECT ]", W / 2, by + 24, 15, A4_WHT, 1);
     }
     char b[96];
     if (g_dance_next < g_ndance_names) sprintf(b, "%d tracks   loading dance moves %d / %d", g_nsongs, g_dance_next, g_ndance_names);
@@ -3679,8 +3684,7 @@ static void draw_keyboard(double t)
 static void update(double t)
 {
     if (g_state == ST_TITLE) {
-        if (!G4 && ((g_pressed & B_SEL) || tapped(W / 2 - 130, 430, 260, 38))) { switch_style(); sfx(S_OK); }
-        else if ((g_pressed & (B_OK | B_START)) || g_tap) { g_state = ST_SELECT; sfx(S_OK); build_view(); }
+        if ((g_pressed & (B_OK | B_START)) || g_tap) { g_state = ST_SELECT; sfx(S_OK); build_view(); }
     } else if (g_state == ST_SELECT) {
         if (g_kb_open) { update_keyboard(); return; }
         if (((g_pressed & B_START) && !(g_pressed & B_OK)) || tapped(24, 22, 300, 30)) { g_kb_open = 1; music_stop(); g_preview_for = -1; sfx(S_OK); return; }
